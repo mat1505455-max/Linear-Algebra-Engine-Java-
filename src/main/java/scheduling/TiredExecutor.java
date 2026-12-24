@@ -12,51 +12,45 @@ public class TiredExecutor {
     private final AtomicInteger inFlight = new AtomicInteger(0);
 
     public TiredExecutor(int numThreads) {
-        workers = new TiredThread[numThreads]; 
+        workers = new TiredThread[numThreads];
         for (int i = 0; i < numThreads; i++) {
-            workers[i] = new TiredThread(i, Math.random() + 0.5);
+            workers[i] = new TiredThread(i, Math.random() + 0.5, this::onTaskDone);
             workers[i].start();
             idleMinHeap.add(workers[i]);
         }
     }
-    
-    
 
-   public void submit(Runnable task) {
-    TiredThread worker = null;
-    try {
-        worker = idleMinHeap.take();
-        inFlight.incrementAndGet();
-
-        TiredThread finalWorker = worker;
-        Runnable wrappedTask = () -> {
-            try {
-                task.run();
-            } catch (Exception e) {
-                System.err.println("Task failed: " + e.getMessage());
-            } finally {
-                inFlight.decrementAndGet();
-                idleMinHeap.add(finalWorker); 
-                synchronized (inFlight) {
-                    inFlight.notifyAll(); 
-                }
-            }
-        };
-        worker.newTask(wrappedTask);
-    } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
-    } catch (Exception e) {
-        
-        if (worker != null) {
-            inFlight.decrementAndGet();
-            idleMinHeap.add(worker);
-            synchronized (inFlight) {
-                inFlight.notifyAll();
-            }
+    /**
+     * Called by a worker after it finishes a task and has updated its own work time.
+     * The worker re-enters the heap only now, so the heap orders it by its current fatigue.
+     * A PriorityBlockingQueue orders an element when it is inserted, so inserting the worker
+     * before its fatigue changed would leave the heap ordered by a stale value.
+     */
+    private void onTaskDone(TiredThread worker) {
+        idleMinHeap.add(worker);
+        inFlight.decrementAndGet();
+        synchronized (inFlight) {
+            inFlight.notifyAll();
         }
-        throw e;
     }
-}
+
+    public void submit(Runnable task) {
+        TiredThread worker;
+        try {
+            worker = idleMinHeap.take(); // blocks until some worker is idle
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        inFlight.incrementAndGet();
+        try {
+            worker.newTask(task); // the worker catches exceptions thrown by the task
+        } catch (RuntimeException e) {
+            // the task never reached the worker: undo the bookkeeping
+            onTaskDone(worker);
+            throw e;
+        }
+    }
 
     public void submitAll(Iterable<Runnable> tasks) {
         for(Runnable task : tasks){

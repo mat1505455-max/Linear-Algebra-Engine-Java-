@@ -96,4 +96,32 @@ void testTaskThrowsException_ThreadStaysAlive() throws InterruptedException {
     assertTrue(latch.await(1, TimeUnit.SECONDS), "Thread should execute next task even if previous one failed");
 }
     
+
+    @Test
+    void testIdleTimeIsTracked() throws InterruptedException {
+        Thread.sleep(150);
+        CountDownLatch latch = new CountDownLatch(1);
+        thread.newTask(latch::countDown);
+        assertTrue(latch.await(1, TimeUnit.SECONDS));
+        Thread.sleep(50);
+        assertTrue(thread.getTimeIdle() >= 100_000_000L, "Idle time before the first task should be counted");
+    }
+
+    @Test
+    void testCallbackSeesUpdatedWorkTime() throws InterruptedException {
+        java.util.concurrent.atomic.AtomicLong seen = new java.util.concurrent.atomic.AtomicLong(-1);
+        CountDownLatch done = new CountDownLatch(1);
+        TiredThread worker = new TiredThread(3, 1.0, w -> {
+            seen.set(w.getTimeUsed());
+            done.countDown();
+        });
+        worker.start();
+        worker.newTask(() -> {
+            try { Thread.sleep(50); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        assertTrue(done.await(2, TimeUnit.SECONDS), "Callback should run after the task");
+        assertTrue(seen.get() >= 40_000_000L, "Work time must be updated before the worker reports it is done");
+        worker.shutdown();
+        worker.join(1000);
+    }
 }

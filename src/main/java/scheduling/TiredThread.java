@@ -4,6 +4,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 public class TiredThread extends Thread implements Comparable<TiredThread> {
 
@@ -23,9 +24,17 @@ public class TiredThread extends Thread implements Comparable<TiredThread> {
     private final AtomicLong timeIdle = new AtomicLong(0); // Total time spent idle
     private final AtomicLong idleStartTime = new AtomicLong(0); // Timestamp when the worker became idle
 
+    // Called after each task, once timeUsed is updated, so the executor sees the worker's current fatigue
+    private final Consumer<TiredThread> onTaskDone;
+
     public TiredThread(int id, double fatigueFactor) {
+        this(id, fatigueFactor, null);
+    }
+
+    public TiredThread(int id, double fatigueFactor, Consumer<TiredThread> onTaskDone) {
         this.id = id;
         this.fatigueFactor = fatigueFactor;
+        this.onTaskDone = onTaskDone;
         this.idleStartTime.set(System.nanoTime());
         setName(String.format("FF=%.2f", fatigueFactor));
     }
@@ -84,13 +93,15 @@ public class TiredThread extends Thread implements Comparable<TiredThread> {
 public void run() {
     try {
         while (!isInterrupted()) {
-            Runnable task = handoff.take(); 
+            Runnable task = handoff.take();
+
+            long startWork = System.nanoTime();
+            timeIdle.addAndGet(startWork - idleStartTime.get());
 
             if (task == POISON_PILL) {
                 break;
             }
 
-            long startWork = System.nanoTime();
             try {
                 busy.set(true);
                 task.run(); 
@@ -98,8 +109,13 @@ public void run() {
                 
                 System.err.println("Worker thread " + id + " caught an exception: " + t.getMessage());
             } finally {
-                timeUsed.addAndGet(System.nanoTime() - startWork);
+                long endWork = System.nanoTime();
+                timeUsed.addAndGet(endWork - startWork);
+                idleStartTime.set(endWork);
                 busy.set(false);
+            }
+            if (onTaskDone != null) {
+                onTaskDone.accept(this);
             }
         }
     } catch (InterruptedException e) {
